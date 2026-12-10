@@ -75,11 +75,8 @@ anchors:
 
   url_test: &url_test
     type: url-test
-    url: https://web.telegram.org
-    interval: 60
     timeout: 3000
-    lazy: false
-    max-failed-times: 3
+    max-failed-times: 5
     tolerance: 100
 
   http: &http
@@ -129,9 +126,6 @@ sub-rules:
   non-ru:
     - DOMAIN-SUFFIX,openrouter.ai,non_ru-auto
     - GEOSITE,tiktok,non_ru-auto
-    - GEOSITE,youtube,PROXY
-    #- GEOSITE,google-play,PROXY
-    #- GEOSITE,google-deepmind,PROXY
     - GEOSITE,google,PROXY
   russia:
     - GEOSITE,category-ru,DIRECT
