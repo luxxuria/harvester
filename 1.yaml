@@ -7,8 +7,8 @@ geodata-loader: standard
 geo-auto-update: true
 geo-update-interval: 24
 geox-url:
-  geosite: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
-  geoip: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  geoip: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
 
 secret: mihomo
 external-ui: ui # --> http://127.0.0.1:10706/ui/#/setup?hostname=127.0.0.1&port=10706&secret=mihomo <--
@@ -80,15 +80,15 @@ anchors:
     timeout: 3000
     lazy: false
     max-failed-times: 3
-    tolerance: 50
+    tolerance: 100
 
   http: &http
     type: http
     interval: 3600
     <<: *health_check
 
-  warp-list:    &warp-list    https://fastly.jsdelivr.net/gh/luxxuria/harvester@main/warp-endpoints.list
-  non_ru-list:  &non_ru-list  https://fastly.jsdelivr.net/gh/luxxuria/harvester@main/non_ru.txt
+  warp-list:    &warp-list    https://cdn.jsdelivr.net/gh/luxxuria/harvester@main/warp-endpoints.list
+  non_ru-list:  &non_ru-list  https://cdn.jsdelivr.net/gh/luxxuria/harvester@main/non_ru.txt
   igareck-list: &igareck-list https://ghproxy.net/https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/refs/heads/main/BLACK_VLESS_RUS.txt
 
   ip:        &ip        {type: http, interval: 86400, behavior: ipcidr,    format: mrs}
@@ -130,8 +130,9 @@ sub-rules:
     - DOMAIN-SUFFIX,openrouter.ai,non_ru-auto
     - GEOSITE,tiktok,non_ru-auto
     - GEOSITE,youtube,PROXY
-    - GEOSITE,google-play,PROXY
-    - GEOSITE,google-deepmind,PROXY
+    #- GEOSITE,google-play,PROXY
+    #- GEOSITE,google-deepmind,PROXY
+    - GEOSITE,google,PROXY
   russia:
     - GEOSITE,category-ru,DIRECT
     - GEOIP,ru,DIRECT,no-resolve
@@ -139,7 +140,6 @@ sub-rules:
     - RULE-SET,wld,DIRECT
     - RULE-SET,wldc,DIRECT
   direct:
-    - GEOSITE,google,DIRECT
     - GEOSITE,pinterest,DIRECT
     - GEOSITE,reddit,DIRECT
     - GEOSITE,deepseek,DIRECT
@@ -147,23 +147,23 @@ sub-rules:
 rule-providers:
   private-ips:
     <<: *ip
-    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/private.mrs"
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/private.mrs"
     path: ./rule-sets/private.mrs
   oisd_big:
     <<: *domain
-    url: "https://fastly.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/oisd/big.mrs"
+    url: "https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/oisd/big.mrs"
     path: ./rule-sets/oisd_big.mrs
   whitelist:
     <<: *domain
-    url: https://fastly.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/mihomo/whitelist.mrs
+    url: https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/mihomo/whitelist.mrs
     path: ./rule-sets/whitelist.mrs
   wld:
     <<: *domain
-    url: "https://fastly.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/wld.mrs"
+    url: "https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/wld.mrs"
     path: ./rule-sets/wld.mrs
   wldc:
     <<: *classical
-    url: "https://fastly.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/wldc.yaml"
+    url: "https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/wldc.yaml"
     path: ./rule-sets/wldc.yaml
 
 listeners:
