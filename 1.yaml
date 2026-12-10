@@ -96,15 +96,14 @@ anchors:
 proxy-providers:
   warp-provider:    {<<: *http, url: *warp-list,    path: ./providers/warp.yaml, interval: 86400}
   non_ru-provider:  {<<: *http, url: *non_ru-list,  path: ./providers/non_ru.yaml}
-  igareck-provider: {<<: *http, url: *igareck-list, path: ./providers/igareck.yaml}
+  igareck-provider: {<<: *http, url: *igareck-list, path: ./providers/igareck.yaml, dialer-proxy: warp}
 
 
 proxy-groups:
-  - {name: PROXY,         <<: *select,   proxies: [warp, non_ru-select, non_ru-auto, igareck-auto]}
+  - {name: PROXY,         <<: *select,   proxies: [warp, proxy-auto, proxy-select]}
   - {name: warp,          <<: *url_test, use:     [warp-provider]}
-  - {name: non_ru-auto,   <<: *url_test, use:     [non_ru-provider]}
-  - {name: igareck-auto,  <<: *url_test, use:     [igareck-provider]}
-  - {name: non_ru-select, <<: *select,   use:     [non_ru-provider]}
+  - {name: proxy-select,  <<: *select,   use:     [non_ru-provider, igareck-provider]}
+  - {name: proxy-auto,    <<: *url_test, use:     [non_ru-provider, igareck-provider]}
 
 
 rules:
@@ -124,9 +123,12 @@ sub-rules:
     - RULE-SET,oisd_big,REJECT
     - GEOSITE,category-ads-all,REJECT
   non-ru:
-    - DOMAIN-SUFFIX,openrouter.ai,non_ru-auto
-    - GEOSITE,tiktok,non_ru-auto
-    - GEOSITE,google,PROXY
+    - DOMAIN-SUFFIX,openrouter.ai,proxy-select
+    - DOMAIN-SUFFIX,opencode.ai,proxy-select
+    - GEOSITE,tiktok,proxy-auto
+    - GEOSITE,youtube,PROXY
+    - GEOSITE,google-play,PROXY
+    - GEOSITE,google-deepmind,PROXY
   russia:
     - GEOSITE,category-ru,DIRECT
     - GEOIP,ru,DIRECT,no-resolve
@@ -134,6 +136,7 @@ sub-rules:
     - RULE-SET,wld,DIRECT
     - RULE-SET,wldc,DIRECT
   direct:
+    - GEOSITE,google,DIRECT
     - GEOSITE,pinterest,DIRECT
     - GEOSITE,reddit,DIRECT
     - GEOSITE,deepseek,DIRECT
@@ -167,9 +170,9 @@ listeners:
     listen: 127.0.0.1
     udp: true
     proxy: warp
-  - name: non_ru-inbound
+  - name: proxy-auto-inbound
     type: mixed
     port: 10709
     listen: 127.0.0.1
     udp: true
-    proxy: non_ru-auto
+    proxy: proxy-auto
