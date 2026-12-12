@@ -4,16 +4,16 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use url::Url;
 
-pub fn create_config_from_url(url: &Url, xray_port: u16, host_ip: IpAddr) -> Option<Value> {
+#[expect(clippy::expect_used)]
+pub fn create_config_from_url(url: &Url, xray_port: u16, host_ip: IpAddr) -> Value {
     let uuid = url.username();
-    let host = url.host_str()?;
+    let host = url.host_str().expect("normalized url has no host");
     let host_ip = host_ip.to_string();
-    let port = url.port()?;
+    let port = url.port().expect("normalized url has no port");
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
 
-    Some(assemble_vless_config(
-        uuid, host, &host_ip, port, xray_port, &params,
-    ))
+    assemble_vless_config(uuid, host, &host_ip, port, xray_port, &params)
+    
 }
 
 fn assemble_vless_config(
@@ -29,10 +29,6 @@ fn assemble_vless_config(
 
     json!({
         "log": { "loglevel": "none" },
-        "dns": {
-            "servers": ["localhost"],
-            "queryStrategy": "UseSystem"
-        },
         "inbounds": [{
             "tag": "socks-in",
             "listen": "127.0.0.1",
@@ -116,8 +112,7 @@ fn build_stream_settings(host: &str, params: &HashMap<String, String>) -> Value 
         "security": security,
         "sockopt": {
             "tcpNoDelay": true,
-            "reuseAddr": true,
-            "tcpKeepAliveInterval": 5,
+            "tcpKeepAliveInterval": 5_u8,
         }
     });
 
@@ -142,7 +137,7 @@ fn build_stream_settings(host: &str, params: &HashMap<String, String>) -> Value 
                         "serverName": sni,
                         "allowInsecure": false,
                         "fingerprint": fingerprint,
-                        "alpn": ["h2", "http/1.1"]
+                        "alpn": ["http/1.1"]
                     }),
                 );
             }
