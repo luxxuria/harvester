@@ -1,10 +1,9 @@
 use crate::{
     config::{
         IP_CHECK_TIMEOUT, SPEED_CHECK_TIMEOUT, SPEED_TEST_URLS, TCP_CHECK_TIMEOUT, TestResult,
-        VlessNode, XRAY_PATH,
+        VlessNode
     },
     config_builder::create_config_from_url,
-    utils::wait_port,
 };
 use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
@@ -14,94 +13,81 @@ use percent_encoding::percent_decode_str;
 use reqwest::{Client, Proxy};
 use std::{
     net::{IpAddr, SocketAddr},
-    process::Stdio,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
-    io::AsyncWriteExt as _, net::TcpStream, process::Command, sync::Semaphore, time::timeout,
+    net::TcpStream, sync::Semaphore, time::timeout,
 };
 use url::Url;
+use xray_config::parse_xray_json;
+use xray_core_rs::Core;
 
+#[expect(clippy::expect_used)]
 pub async fn test_proxy(
     vless_node: &VlessNode,
-    tcp_sem: Arc<Semaphore>,
-    ping_sem: Arc<Semaphore>,
-    speed_sem: Arc<Semaphore>,
-    xray_port: u16,
+    tcp_sem: &Semaphore,
+    ping_sem: &Semaphore,
+    speed_sem: &Semaphore,
 ) -> Result<TestResult> {
     let VlessNode { url, host_ip, port } = vless_node;
 
-    let tcp_permit = tcp_sem.acquire().await.context("impossible error")?;
+    let tcp_permit = tcp_sem.acquire().await.expect("tcp_sem closed");
+
     tcp_check(*host_ip, *port)
         .await
         .context("tcp check error")?;
     drop(tcp_permit);
 
-    let parsed = Url::parse(url)?;
-    let json_cfg =
-        create_config_from_url(&parsed, xray_port, *host_ip).context("config creation error")?;
-    let bytes_cfg = serde_json::to_vec(&json_cfg).context("impossible error")?;
+    let ping_permit = ping_sem.acquire().await.expect("ping_sem closed");
 
-    let ping_permit = ping_sem.acquire().await.context("impossible error")?;
+    let mut core = {
+        let parsed = Url::parse(url)?;
+        let json_cfg = create_config_from_url(&parsed, 0, *host_ip);
+        let raw = serde_json::to_string(&json_cfg).expect("json_cfg serialize failed");
+        let config = parse_xray_json(&raw)
+            .map_err(|error| anyhow::anyhow!("config parse failed: {:?}", error.diagnostics))?
+            .config;
+        Core::new(config).context("core create failed")?
+    };
 
-    let mut child = Command::new(XRAY_PATH)
-        .args(["run", "-c", "stdin:"])
-        .env("GOMAXPROCS", "1")
-        .env("GOGC", "off")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-
+    core.start().await.context("core start failed")?;
+    
     let fn_res = async {
-        {
-            let mut stdin = child.stdin.take().context("stdin take failed")?;
-            stdin.write_all(&bytes_cfg).await?;
-            stdin.flush().await?;
-        }
+        let addr = core
+            .inbound_addr(Some("socks-in"))
+            .context("socks-in not bound")?;
+        let proxy = Proxy::all(format!("socks5h://{addr}")).expect("wrong proxy scheme in test_proxy");
 
-        if !wait_port(xray_port).await {
-            bail!("xray port wait timeout");
-        }
-
-        let proxy = Proxy::all(format!("socks5h://127.0.0.1:{xray_port}"))?;
         let client = Client::builder()
             .proxy(proxy)
-            .tcp_nodelay(true)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .timeout(Duration::from_secs(10))
             .http1_only()
-            .build()?;
+            .build().expect("test_proxy client build failed");
 
         let ip = get_server_ip(&client)
             .await
             .context("failed to get server ip")?;
         drop(ping_permit);
 
-        let _speed_permit = speed_sem.acquire().await.context("impossible error")?;
+        let speed_permit = speed_sem.acquire().await.expect("speed_sem closed");
 
-        let speed = get_server_speed(&client).await;
+        let Ok(speed) = get_server_speed(&client).await else {
+            return Ok(TestResult::Ping);
+        };
+        drop(speed_permit);
 
-        #[allow(clippy::option_if_let_else)]
-        match speed {
-            Ok(speed) => {
-                let fragment = parsed.fragment().unwrap_or("");
-                let decoded_fragment = percent_decode_str(fragment).decode_utf8_lossy();
-                println!(
-                    "[{}] validated: {speed} {decoded_fragment:.50}",
-                    Local::now().format("%H:%M:%S")
-                );
-                Ok(TestResult::Speed { speed, ip })
-            }
-            Err(_) => Ok(TestResult::Ping),
-        }
+        let fragment = url.split_once('#').map_or("", |(_, fr)| fr);
+        let decoded_fragment = percent_decode_str(fragment).decode_utf8_lossy();
+        println!(
+            "[{}] validated: {speed} mbps {decoded_fragment:.50}",
+            Local::now().format("%H:%M:%S")
+        );
+        Ok(TestResult::Speed { speed, ip })
     }
     .await;
 
-    let _kill_unused = child.kill().await;
-    let _res_unused = child.wait().await;
+    let _stop_unused = core.stop().await;
 
     fn_res
 }
@@ -119,12 +105,14 @@ async fn tcp_check(ip: IpAddr, port: u16) -> Result<()> {
 async fn get_server_ip(client: &Client) -> Result<IpAddr> {
     let url1 = "https://api.ipify.org";
     let url2 = "https://ifconfig.me/ip";
+    let url3 = "https://icanhazip.com";
 
     timeout(IP_CHECK_TIMEOUT, async {
         tokio::select! {
             Ok(res) = get_ip(client, url1) => Ok(res),
             Ok(res) = get_ip(client, url2) => Ok(res),
-            else => bail!("both connections failed"),
+            Ok(res) = get_ip(client, url3) => Ok(res),
+            else => bail!("all ip check services failed"),
         }
     })
     .await
@@ -139,11 +127,12 @@ async fn get_ip(client: &Client, url: &str) -> Result<IpAddr> {
         .context("not a valid ip response")
 }
 
+#[expect(clippy::expect_used)]
 async fn get_server_speed(client: &Client) -> Result<u64> {
     let one_server_streams: usize = 2;
     let connect_timeout = Duration::from_secs(3);
     let max_bytes: u64 = 50 * 1024 * 1024;
-    let min_mibps = 48;
+    let min_mbps = 48;
 
     let mut streams = open_speed_streams(client, one_server_streams, connect_timeout);
 
@@ -165,8 +154,8 @@ async fn get_server_speed(client: &Client) -> Result<u64> {
             let Ok(chunk) = chunk else {
                 continue;
             };
-
-            downloaded_bytes += u64::try_from(chunk.len())?;
+            
+            downloaded_bytes += u64::try_from(chunk.len()).expect("chunk len exceeds u64::MAX");
         }
 
         Ok::<(), anyhow::Error>(())
@@ -175,17 +164,17 @@ async fn get_server_speed(client: &Client) -> Result<u64> {
     .context("download timeout")?
     .context("download failed")?;
 
-    let elapsed_ms = u64::try_from(start.elapsed().as_millis())?;
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).expect("elapsed_ms exceeds u64");
 
     if downloaded_bytes == 0 || elapsed_ms == 0 {
         bail!("empty response or elapsed time less than 1 ms");
     }
 
-    let mibps = (downloaded_bytes * 125) / (elapsed_ms * 16_384);
-    if mibps < min_mibps {
-        bail!("low speed: {mibps}");
+    let mbps = (downloaded_bytes) / (elapsed_ms * 125);
+    if mbps < min_mbps {
+        bail!("low speed: {mbps} Mbps");
     }
-    Ok(mibps)
+    Ok(mbps)
 }
 
 fn open_speed_streams(
