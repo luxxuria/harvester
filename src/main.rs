@@ -1,11 +1,6 @@
-use mimalloc::MiMalloc;
-#[global_allocator]
-static GLOBAL: MiMalloc = MiMalloc;
 use anyhow::{Context as _, Result};
 use chrono::Local;
-use crossbeam_queue::ArrayQueue;
 use futures_util::{StreamExt as _, stream};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::{env, sync::atomic::AtomicUsize};
@@ -22,7 +17,7 @@ mod vless_collector;
 use crate::config::MAX_FUTURES;
 use crate::{
     config::{
-        BASE_PORT, MAX_PING_WORKERS, MAX_SPEED_WORKERS, MAX_TCP_WORKERS, NodeOutput, TestResult,
+        MAX_PING_WORKERS, MAX_SPEED_WORKERS, MAX_TCP_WORKERS, NodeOutput, TestResult,
     },
     stages::test_proxy,
 };
@@ -48,14 +43,12 @@ async fn main() -> Result<()> {
 }
 
 async fn run_scheduler() -> Result<()> {
-    println!(
-        "[{}] Updating GeoLite databases",
-        Local::now().format("%H:%M:%S")
-    );
-    utils::update_geolite_db().await?;
-
-    #[allow(clippy::infinite_loop)]
     loop {
+        println!(
+            "[{}] Updating GeoLite databases",
+            Local::now().format("%H:%M:%S")
+        );
+
         if let Some(time_to_harvest) = utils::time_until_stale() {
             println!(
                 "[{}] Data file is up to date. Next harvest in {}h {}m.",
@@ -65,9 +58,13 @@ async fn run_scheduler() -> Result<()> {
             );
             sleep(time_to_harvest).await;
         }
+        utils::update_geolite_db().await?;
 
         let start = Instant::now();
+
+        println!("[{}] Starting harvest...", Local::now().format("%H:%M:%S"));
         let result = run_full_harvest().await;
+
         let duration = start.elapsed();
 
         match result {
@@ -89,47 +86,35 @@ async fn run_scheduler() -> Result<()> {
 }
 
 async fn run_full_harvest() -> Result<()> {
-    println!("[{}] Starting harvest...", Local::now().format("%H:%M:%S"));
-
     let raw_urls = vless_collector::fetch_nodes(NODES_PATH).await?;
-    let processed = Arc::new(AtomicUsize::new(0));
+    let processed = AtomicUsize::new(0);
 
-    let ports_array = Arc::new(ArrayQueue::new(MAX_FUTURES));
-
-    let tcp_semaphore = Arc::new(Semaphore::new(MAX_TCP_WORKERS));
-    let ping_semaphore = Arc::new(Semaphore::new(MAX_PING_WORKERS));
-    let speed_semaphore = Arc::new(Semaphore::new(MAX_SPEED_WORKERS));
-
-    #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
-    for port in BASE_PORT..BASE_PORT + MAX_FUTURES as u16 {
-        let _unused = ports_array.push(port);
-    }
+    let tcp_semaphore = Semaphore::new(MAX_TCP_WORKERS);
+    let ping_semaphore = Semaphore::new(MAX_PING_WORKERS);
+    let speed_semaphore = Semaphore::new(MAX_SPEED_WORKERS);
 
     let results: Vec<NodeOutput> = stream::iter(raw_urls)
-        .map(|vless_node| {
-            let ports = Arc::clone(&ports_array);
-            let count = Arc::clone(&processed);
-            let tcp_sem = Arc::clone(&tcp_semaphore);
-            let ping_sem = Arc::clone(&ping_semaphore);
-            let speed_sem = Arc::clone(&speed_semaphore);
-            async move {
-                let port = ports.pop().context("impossible error").ok()?;
-                let result = test_proxy(&vless_node, tcp_sem, ping_sem, speed_sem, port).await;
-                ports.push(port).ok()?;
+        .map(async |vless_node| {
+            let result = test_proxy(
+                &vless_node,
+                &tcp_semaphore,
+                &ping_semaphore,
+                &speed_semaphore,
+            )
+            .await;
 
-                let count = count.fetch_add(1, Ordering::Relaxed) + 1;
-                if count.is_multiple_of(5000) {
-                    println!("[{}] processed: {count}", Local::now().format("%H:%M:%S"));
-                }
-
-                let Ok(result) = result else {
-                    return None;
-                };
-                Some(NodeOutput {
-                    url: vless_node.url,
-                    result,
-                })
+            let count = processed.fetch_add(1, Ordering::Relaxed) + 1;
+            if count.is_multiple_of(5000) {
+                println!("[{}] processed: {count}", Local::now().format("%H:%M:%S"));
             }
+
+            let Ok(result) = result else {
+                return None;
+            };
+            Some(NodeOutput {
+                url: vless_node.url,
+                result,
+            })
         })
         .buffer_unordered(MAX_FUTURES)
         .filter_map(std::future::ready)
