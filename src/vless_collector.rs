@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use chrono::Local;
 use crossterm::terminal;
 use dashmap::DashSet;
@@ -30,14 +30,26 @@ type NohashDashSet = DashSet<u64, BuildNoHashHasher<u64>>;
 
 struct SourceContent {
     vless_nodes: Vec<VlessNode>,
-    valid_lines: u32,
-    unique_lines: u32,
+    parsed_lines: u32,
+    resolved_lines: u32,
 }
 
 struct UrlStats<'a> {
     src_url: &'a str,
-    valid_lines: u32,
-    unique_lines: u32,
+    parsed_lines: u32,
+    resolved_lines: u32,
+}
+
+struct ParsedLine {
+    normalized_uri: String,
+    host: String,
+    port: u16,
+}
+struct UriFingerprint<'a> {
+    uuid: &'a str,
+    uuid_bytes: Uuid,
+    host: &'a str,
+    port: u16,
 }
 
 const ALLOWED_SECURITY: &[&str] = &["reality", "tls", "none"];
@@ -46,27 +58,28 @@ const ALLOWED_NETWORKS: &[&str] = &["raw", "tcp", "xhttp", "ws", "grpc"];
 const TASK_SLEEP: Duration = Duration::from_secs(2);
 const MAX_TASKS: usize = 30;
 const MAX_ATTEMPTS: u8 = 2;
-const MAX_DNS_FUTURES: usize = 300;
+const MAX_DNS_FUTURES: usize = 500;
 
 pub async fn fetch_nodes(nodes_file: &str) -> Result<Vec<VlessNode>> {
     let content = read_to_string(nodes_file).await?;
     let sources: Vec<&str> = content.lines().map(str::trim).collect();
-    let resolver = build_resolver()?;
-    let semaphore = Arc::new(Semaphore::new(MAX_DNS_FUTURES));
+    let resolver = build_resolver();
+    let dns_semaphore = Arc::new(Semaphore::new(MAX_DNS_FUTURES));
 
     let mut final_list: Vec<VlessNode> = Vec::new();
     let mut stats: Vec<UrlStats<'_>> = Vec::new();
 
     let uri_fp_set: Arc<NohashDashSet> =
         Arc::new(DashSet::with_hasher(BuildNoHashHasher::default()));
-    let mut valid_all_lines: u32 = 0;
-    let mut unique_all_lines: u32 = 0;
+
+    let mut all_parsed_lines: u32 = 0;
+    let mut all_resolved_lines: u32 = 0;
 
     let mut stream = stream::iter(sources)
         .map(|src| {
             let uri_fp_set = Arc::clone(&uri_fp_set);
             let resolver = resolver.clone();
-            let semaphore = Arc::clone(&semaphore);
+            let semaphore = Arc::clone(&dns_semaphore);
             async move { process_source(src, uri_fp_set, resolver, semaphore).await }
         })
         .buffer_unordered(MAX_TASKS)
@@ -75,21 +88,22 @@ pub async fn fetch_nodes(nodes_file: &str) -> Result<Vec<VlessNode>> {
     while let Some((src_url, src_content)) = stream.next().await {
         let SourceContent {
             vless_nodes,
-            valid_lines,
-            unique_lines,
+            parsed_lines,
+            resolved_lines,
         } = src_content;
 
         final_list.extend(vless_nodes);
-        valid_all_lines += valid_lines;
-        unique_all_lines += unique_lines;
+        all_parsed_lines += parsed_lines;
+        all_resolved_lines += resolved_lines;
+
         stats.push(UrlStats {
             src_url,
-            valid_lines,
-            unique_lines,
+            parsed_lines,
+            resolved_lines,
         });
     }
 
-    print_harvest_stats(stats, valid_all_lines, unique_all_lines);
+    print_harvest_stats(stats, all_parsed_lines, all_resolved_lines);
 
     Ok(final_list)
 }
@@ -111,7 +125,7 @@ async fn process_source(
         };
 
         if response.status().is_success() {
-            let content = process_link_response(response, &uri_fp, resolver, semaphore).await;
+            let content = process_link_response(response, uri_fp, resolver, semaphore).await;
             return Some((src, content));
         }
         break;
@@ -121,7 +135,7 @@ async fn process_source(
 
 async fn process_link_response(
     response: Response,
-    uri_fp: &Arc<NohashDashSet>,
+    uri_fp: Arc<NohashDashSet>,
     resolver: TokioResolver,
     semaphore: Arc<Semaphore>,
 ) -> SourceContent {
@@ -129,9 +143,9 @@ async fn process_link_response(
     let mut reader = StreamReader::new(stream);
 
     let mut vless_nodes: Vec<VlessNode> = Vec::new();
-    let mut set: JoinSet<Result<VlessNode>> = JoinSet::new();
-    let mut valid_lines: u32 = 0;
-    let mut unique_lines: u32 = 0;
+    let mut resolved_set: JoinSet<Result<VlessNode>> = JoinSet::new();
+    let mut parsed_lines: u32 = 0;
+    let mut resolved_lines: u32 = 0;
 
     let mut line = String::with_capacity(8 * 1024);
 
@@ -144,79 +158,77 @@ async fn process_link_response(
             break;
         }
 
-        let Ok(parsed) = parse_vless_uri(&line) else {
+        let Some(ParsedLine {
+            normalized_uri,
+            host,
+            port,
+        }) = check_line(&line, &uri_fp)
+        else {
             continue;
         };
-        let Ok((uuid, uuid_bytes, host, port)) = extract_uri_fp(&parsed) else {
-            continue;
-        };
-        let Ok(()) = validate_uri(&parsed) else {
-            continue;
-        };
+        parsed_lines += 1;
 
-        let fp_hash = get_fp_hash(uuid_bytes, host, port);
-        valid_lines += 1;
-        if !uri_fp.insert(fp_hash) {
-            continue;
-        }
-        unique_lines += 1;
+        #[expect(clippy::expect_used)]
+        let permit = Arc::clone(&semaphore).acquire_owned().await.expect("dns_semaphore closed");
 
-        let norm_uri = normalize_params(&parsed, uuid, host, port);
-
-        let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
-            println!("sem dead, impossible error");
-            break;
-        };
         let resolver = resolver.clone();
-        let host = host.to_owned();
 
-        let _unused = set.spawn(async move {
+        let _unused = resolved_set.spawn(async move {
             let _permit = permit;
             let host_ip = resolve_host(&host, &resolver).await?;
             Ok(VlessNode {
-                url: norm_uri,
+                url: normalized_uri,
                 host_ip,
                 port,
             })
         });
 
-        while let Some(res) = set.try_join_next() {
+        while let Some(res) = resolved_set.try_join_next() {
             if let Ok(Ok(node)) = res {
+                resolved_lines += 1;
                 vless_nodes.push(node);
             }
         }
     }
 
-    while let Some(res) = set.join_next().await {
+    while let Some(res) = resolved_set.join_next().await {
         if let Ok(Ok(node)) = res {
+            resolved_lines += 1;
             vless_nodes.push(node);
         }
     }
 
     SourceContent {
         vless_nodes,
-        valid_lines,
-        unique_lines,
+        parsed_lines,
+        resolved_lines,
     }
 }
 
-fn parse_vless_uri(line: &str) -> Result<Url> {
-    let trimmed = line.trim();
-    trimmed
-        .starts_with("vless://")
-        .then_some(())
-        .context("not a vless:// uri")?;
+fn check_line(line: &str, uri_fp: &NohashDashSet) -> Option<ParsedLine> {
+    let parsed = parse_vless_uri(line)?;
+    let UriFingerprint {
+        uuid,
+        uuid_bytes,
+        host,
+        port,
+    } = extract_uri_fp(&parsed)?;
+    is_uri_valid(&parsed).then_some(())?;
 
-    let uri = if trimmed.contains("&amp;") {
-        Cow::Owned(trimmed.replace("&amp;", "&"))
-    } else {
-        Cow::Borrowed(trimmed)
-    };
+    let fp_hash = get_fp_hash(uuid_bytes, host, port);
+    if !uri_fp.insert(fp_hash) {
+        return None;
+    }
 
-    Url::parse(&uri).context("parse failed")
+    let normalized_uri = normalize_params(&parsed, uuid, host, port);
+    Some(ParsedLine {
+        normalized_uri,
+        host: host.to_owned(),
+        port,
+    })
 }
 
-fn validate_uri(uri: &Url) -> Result<()> {
+fn is_uri_valid(uri: &Url) -> bool {
     let mut security = "none";
     let mut has_sni = false;
     let mut has_pbk = false;
@@ -232,13 +244,13 @@ fn validate_uri(uri: &Url) -> Result<()> {
         match key {
             "security" => {
                 let Some(&s) = ALLOWED_SECURITY.iter().find(|&&s| s == val) else {
-                    bail!("invalid security: {val}");
+                    return false;
                 };
                 security = s;
             }
             "type" => {
                 if !ALLOWED_NETWORKS.contains(&val) {
-                    bail!("invalid network: {val}");
+                    return false;
                 }
             }
             "pbk" => {
@@ -251,10 +263,7 @@ fn validate_uri(uri: &Url) -> Result<()> {
         }
     }
 
-    if security == "reality" && (!has_pbk || !has_sni) {
-        bail!("missing pbk or sni for reality");
-    }
-    Ok(())
+    security != "reality" || (has_pbk && has_sni)
 }
 
 fn normalize_params(uri: &Url, uuid: &str, host: &str, port: u16) -> String {
@@ -281,6 +290,10 @@ fn normalize_params(uri: &Url, uuid: &str, host: &str, port: u16) -> String {
             v.as_ref()
         };
 
+        if key == "fp" && val == "unsafe" {
+            continue;
+        }
+
         let _unused = serializer.append_pair(key, val);
     }
     let params = serializer.finish();
@@ -294,21 +307,34 @@ fn normalize_params(uri: &Url, uuid: &str, host: &str, port: u16) -> String {
     }
 }
 
-#[inline]
-fn extract_uri_fp(parsed: &Url) -> Result<(&str, Uuid, &str, u16)> {
-    let uuid = parsed.username();
-    let uuid_bytes = Uuid::parse_str(uuid).context("uuid parse failed")?;
+fn parse_vless_uri(line: &str) -> Option<Url> {
+    let trimmed = line.trim();
+    trimmed.starts_with("vless://").then_some(())?;
 
-    let host = parsed
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .context("host empty")?;
-    let port = parsed.port().filter(|&p| p != 0).context("port empty")?;
+    let uri = if trimmed.contains("&amp;") {
+        Cow::Owned(trimmed.replace("&amp;", "&"))
+    } else {
+        Cow::Borrowed(trimmed)
+    };
 
-    Ok((uuid, uuid_bytes, host, port))
+    Url::parse(&uri).ok()
 }
 
-#[inline]
+fn extract_uri_fp(parsed: &Url) -> Option<UriFingerprint<'_>> {
+    let uuid = parsed.username();
+    let uuid_bytes = Uuid::parse_str(uuid).ok()?;
+
+    let host = parsed.host_str().filter(|h| !h.is_empty())?;
+    let port = parsed.port().filter(|&p| p != 0)?;
+
+    Some(UriFingerprint {
+        uuid,
+        uuid_bytes,
+        host,
+        port,
+    })
+}
+
 fn get_fp_hash(uuid: Uuid, host: &str, port: u16) -> u64 {
     let mut hasher = Xxh3::new();
     hasher.update(uuid.as_bytes());
@@ -317,7 +343,6 @@ fn get_fp_hash(uuid: Uuid, host: &str, port: u16) -> u64 {
     hasher.digest()
 }
 
-#[inline]
 const fn is_ignored_param(k: &str) -> bool {
     k.eq_ignore_ascii_case("insecure")
         || k.eq_ignore_ascii_case("allowinsecure")
@@ -332,8 +357,12 @@ const fn is_ignored_param(k: &str) -> bool {
         || k.eq_ignore_ascii_case("encryption")
 }
 
-#[allow(clippy::shadow_unrelated)]
-fn print_harvest_stats(mut stats: Vec<UrlStats<'_>>, valid_lines: u32, unique_lines: u32) {
+#[expect(clippy::shadow_unrelated)]
+fn print_harvest_stats(
+    mut stats: Vec<UrlStats<'_>>,
+    all_parsed_lines: u32,
+    all_resolved_lines: u32,
+) {
     const NUMERIC_COLS_WIDTH: usize = 20;
     const SAFETY_MARGIN: usize = 1;
 
@@ -343,7 +372,7 @@ fn print_harvest_stats(mut stats: Vec<UrlStats<'_>>, valid_lines: u32, unique_li
         .saturating_sub(NUMERIC_COLS_WIDTH + SAFETY_MARGIN)
         .max(20);
 
-    stats.sort_unstable_by_key(|item| Reverse(item.valid_lines));
+    stats.sort_unstable_by_key(|item| Reverse(item.resolved_lines));
 
     let table_width = max_url_len + NUMERIC_COLS_WIDTH;
     let separator = "-".repeat(table_width);
@@ -360,29 +389,29 @@ fn print_harvest_stats(mut stats: Vec<UrlStats<'_>>, valid_lines: u32, unique_li
         handle,
         "{:<width$} | {:<6} | {:<6}",
         "Source",
-        "Lines",
-        "Unique",
+        "Parsed",
+        "Resolved",
         width = max_url_len
     );
     let _unused = writeln!(handle, "{separator}");
 
     for UrlStats {
         src_url,
-        valid_lines,
-        unique_lines,
+        parsed_lines,
+        resolved_lines,
     } in &stats
     {
         let truncated_url = truncate_url_left(src_url, max_url_len);
         let _unused = writeln!(
             handle,
-            "{truncated_url:<max_url_len$} | {valid_lines:<6} | {unique_lines:<6}"
+            "{truncated_url:<max_url_len$} | {parsed_lines:<6} | {resolved_lines:<6}"
         );
     }
 
     let _unused = writeln!(handle, "{separator}");
     let _unused = writeln!(
         handle,
-        "Total nodes fetched: {valid_lines} lines, {unique_lines} unique nodes globally."
+        "Parsed lines: {all_parsed_lines}, resolved nodes: {all_resolved_lines}."
     );
 }
 
