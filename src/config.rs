@@ -1,13 +1,12 @@
-use reqwest::Client;
-use std::{net::IpAddr, sync::LazyLock, time::Duration};
+use reqwest::{Client, Proxy};
+use std::{env, net::IpAddr, sync::LazyLock, time::Duration};
 
-pub const BASE_PORT: u16 = 28_000;
-pub const MAX_FUTURES: usize = 400;
-pub const MAX_TCP_WORKERS: usize = 200;
-pub const MAX_PING_WORKERS: usize = 100;
+pub const MAX_FUTURES: usize = 1000;
+pub const MAX_TCP_WORKERS: usize = 400;
+pub const MAX_PING_WORKERS: usize = 250;
 pub const MAX_SPEED_WORKERS: usize = 10;
 
-pub const HARVEST_INTERVAL: Duration = Duration::from_hours(3);
+pub const HARVEST_INTERVAL: Duration = Duration::from_hours(1);
 pub const TCP_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 pub const IP_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 pub const SPEED_CHECK_TIMEOUT: Duration = Duration::from_secs(9);
@@ -20,7 +19,6 @@ pub const SPEED_TEST_URLS: &[&str] = &[
     "http://sgp.download.datapacket.com/100mb.bin",
     "https://speed.cloudflare.com/__down?bytes=80000000",
 ];
-pub const XRAY_PATH: &str = "bin/xray";
 pub const NODES_PATH: &str = "core/nodes.txt";
 
 pub const ASN_DB_PATH: &str = "core/GeoLite2-ASN.mmdb";
@@ -51,11 +49,17 @@ pub static CLIENT: LazyLock<Client> = LazyLock::new(|| {
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(7);
 
     let init = || -> Result<Client, reqwest::Error> {
-
-        Client::builder()
+        let mut builder = Client::builder()
             .timeout(TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
+            .connect_timeout(CONNECT_TIMEOUT);
+        if let Ok(proxy_scheme) = env::var("PROXY_SCHEME") {
+            let proxy_scheme = proxy_scheme.trim();
+            if !proxy_scheme.is_empty() {
+                builder = builder.proxy(Proxy::all(proxy_scheme)?);
+            }
+        }
+
+        builder.build()
     };
 
     match init() {
