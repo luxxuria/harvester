@@ -14,6 +14,7 @@ struct ProcessedNode<'a> {
     pub url: String,
     pub speed: u64,
     pub iso_code: &'a str,
+    pub hoster: String,
 }
 
 pub async fn finalize_and_save(results: Vec<NodeOutput>) -> Result<()> {
@@ -33,12 +34,13 @@ pub async fn finalize_and_save(results: Vec<NodeOutput>) -> Result<()> {
         .filter_map(|node| match &node.result {
             TestResult::Speed { speed, ip } => {
                 let speed = *speed;
-                let (url, iso_code) =
+                let (url, iso_code, hoster) =
                     process_speed_node(&node.url, speed, *ip, &country_reader, &asn_reader);
                 Some(ProcessedNode {
                     url,
                     speed,
                     iso_code,
+                    hoster,
                 })
             }
             TestResult::Ping => None,
@@ -78,7 +80,6 @@ async fn save_speed_lists(entries: &[ProcessedNode<'_>]) -> io::Result<()> {
     {
         let file = File::create(SPEED_RESULT_PATH).await?;
         let mut writer = BufWriter::new(file);
-
         for entry in entries {
             writer.write_all(entry.url.as_bytes()).await?;
             writer.write_all(b"\n").await?;
@@ -89,8 +90,10 @@ async fn save_speed_lists(entries: &[ProcessedNode<'_>]) -> io::Result<()> {
     {
         let file = File::create(NON_RU_PATH).await?;
         let mut writer = BufWriter::new(file);
-
-        for entry in entries.iter().filter(|e| e.iso_code != "RU") {
+        for entry in entries
+            .iter()
+            .filter(|e| e.iso_code != "RU" && e.hoster != "Cloudflare")
+        {
             writer.write_all(entry.url.as_bytes()).await?;
             writer.write_all(b"\n").await?;
         }
@@ -107,8 +110,8 @@ pub fn process_speed_node<'a>(
     speed: u64,
     ip: IpAddr,
     country_reader: &'a Reader<Vec<u8>>,
-    asn_reader: &'a Reader<Vec<u8>>,
-) -> (String, &'a str) {
+    asn_reader: &Reader<Vec<u8>>,
+) -> (String, &'a str, String) {
     let (base_url, fragment) = raw_url.split_once('#').unwrap_or((raw_url, ""));
 
     let country_iso = country_reader
@@ -117,7 +120,7 @@ pub fn process_speed_node<'a>(
         .and_then(|res| res.decode_path::<&str>(&path!["country", "iso_code"]).ok())
         .flatten();
 
-    let provider = asn_reader
+    let server_hoster = asn_reader
         .lookup(ip)
         .ok()
         .and_then(|res| {
@@ -125,39 +128,56 @@ pub fn process_speed_node<'a>(
                 .ok()
         })
         .flatten()
-        .map(clean_provider_name);
+        .map(clean_provider_name)
+        .filter(|s| !s.is_empty());
 
-    let (formatted_line, returned_iso) = if let (Some(iso), Some(prov)) = (country_iso, provider) {
-        let flag = get_flag_emoji(iso);
-        (format!("{base_url}#{flag}{speed}Mb | {prov}"), iso)
-    } else {
-        let line = {
+    let hoster_unwraped = server_hoster.clone().unwrap_or_default();
+
+    let (iso_code, hoster_name, flag) =
+        if let (Some(iso), Some(hoster)) = (country_iso, server_hoster) {
+            (iso, Some(hoster), get_flag_emoji(iso))
+        } else {
             let decoded = urlencoding::decode(fragment).unwrap_or_default();
             let trimmed = decoded.trim();
 
-            if trimmed.is_empty() {
-                format!("{base_url}#🌐{speed}Mb")
+            let hoster = if trimmed.is_empty() {
+                None
             } else {
-                let short_name: String = trimmed.chars().take(30).collect();
-                format!("{base_url}#🌐{speed}Mb | {short_name}")
-            }
+                Some(trimmed.chars().take(30).collect::<String>())
+            };
+            ("XX", hoster, "🌐".to_string())
         };
-        (line, "XX")
+
+    #[expect(clippy::option_if_let_else)]
+    let formatted = match hoster_name {
+        Some(hoster) => format!("{base_url}#{flag}{speed}Mb | {hoster}"),
+        None => format!("{base_url}#{flag}{speed}Mb"),
     };
 
-    (formatted_line, returned_iso)
+    (formatted, iso_code, hoster_unwraped)
 }
 
 fn clean_provider_name(raw_name: &str) -> String {
-    let words = ["LLC", "Inc", "Ltd", "LTD",  "PJSC", "Corporation"];
+    let junk_symbols = ['.', ','];
+    let junk_words = [
+        "LLC",
+        "Inc",
+        "Ltd",
+        "LTD",
+        "PJSC",
+        "Corporation",
+        "BV",
+        "BV-01",
+        "SA",
+        "GmbH",
+        "UAB",
+    ];
 
     raw_name
-        .chars()
-        .filter(|&c| c != '.' && c != ',')
-        .collect::<String>()
         .split_whitespace()
-        .filter(|word| !words.contains(word))
-        .collect::<Vec<&str>>()
+        .map(|w| w.replace(junk_symbols, ""))
+        .filter(|w| !w.is_empty() && !junk_words.contains(&w.as_str()))
+        .collect::<Vec<String>>()
         .join(" ")
 }
 
@@ -166,7 +186,7 @@ fn get_flag_emoji(code: &str) -> String {
         .filter_map(|c| {
             let upper = c.to_ascii_uppercase();
             u32::from(upper)
-                .checked_add(0x1F1E6 - 65)
+                .checked_add(0x1F1A5)
                 .and_then(char::from_u32)
         })
         .collect()
