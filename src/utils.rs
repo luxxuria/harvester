@@ -1,6 +1,6 @@
 use crate::config::{
     ASN_DB_PATH, CLIENT, COUNTRY_DB_PATH, HARVEST_INTERVAL, NODES_PATH,
-    SPEED_RESULT_PATH, XRAY_PATH,
+    SPEED_RESULT_PATH
 };
 use anyhow::{Context as _, Result, bail};
 use hickory_resolver::{
@@ -12,7 +12,7 @@ use hickory_resolver::{
     net::runtime::TokioRuntimeProvider,
 };
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr},
     path::Path,
     time::Duration,
 };
@@ -25,9 +25,6 @@ pub fn check_environment() -> Result<()> {
 
     let mut missing = Vec::new();
 
-    if !Path::new(XRAY_PATH).exists() {
-        missing.push(format!("Missing: {XRAY_PATH}"));
-    }
     if !Path::new(NODES_PATH).exists() {
         missing.push(format!("Missing: {NODES_PATH}"));
     }
@@ -56,9 +53,16 @@ pub async fn wait_for_network() {
 }
 
 pub async fn update_geolite_db() -> Result<()> {
+    let max_attempts: u8 = 3;
     let dbs = [
-        ("https://git.io/GeoLite2-ASN.mmdb", ASN_DB_PATH),
-        ("https://git.io/GeoLite2-Country.mmdb", COUNTRY_DB_PATH),
+        (
+            "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb",
+            ASN_DB_PATH,
+        ),
+        (
+            "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb",
+            COUNTRY_DB_PATH,
+        ),
     ];
 
     let is_fresh = tokio::fs::metadata(ASN_DB_PATH)
@@ -76,12 +80,12 @@ pub async fn update_geolite_db() -> Result<()> {
     for (url, path) in dbs {
         let temp_path = format!("{path}.tmp");
 
-        for attempt in 1..=3 {
+        for attempt in 1..=max_attempts {
             if attempt > 1 {
                 sleep(Duration::from_secs(3)).await;
             }
             let update_result = async {
-                let resp = CLIENT.get(url).send().await?;
+                let resp = CLIENT.get(url).send().await?.error_for_status()?;
                 let bytes = resp.bytes().await?;
                 tokio::fs::write(&temp_path, bytes).await?;
                 tokio::fs::rename(&temp_path, path).await?;
@@ -110,39 +114,38 @@ pub fn time_until_stale() -> Option<Duration> {
     HARVEST_INTERVAL.checked_sub(elapsed)
 }
 
-pub fn build_resolver() -> Result<TokioResolver> {
+pub fn build_resolver() -> TokioResolver {
     let mut opts = ResolverOpts::default();
 
     opts.timeout = Duration::from_secs(2);
-    opts.attempts = 1;
+    opts.attempts = 2;
     opts.ip_strategy = LookupIpStrategy::Ipv4Only;
-    opts.cache_size = 16 * 1024;
+    opts.cache_size = 32 * 1024;
     opts.use_hosts_file = ResolveHosts::Never;
     opts.num_concurrent_reqs = 2;
     opts.max_active_requests = 256;
-    opts.edns0 = true;
+    opts.edns0 = false;
     opts.server_ordering_strategy = ServerOrderingStrategy::RoundRobin;
 
     let dns_ips: [IpAddr; 4] = [
-        IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
         IpAddr::V4(Ipv4Addr::new(9, 9, 9, 10)),
         IpAddr::V4(Ipv4Addr::new(64, 6, 64, 6)),
-        IpAddr::V4(Ipv4Addr::new(76, 76, 2, 0)),
+        IpAddr::V4(Ipv4Addr::new(185, 222, 222, 222)),
+        IpAddr::V4(Ipv4Addr::new(149, 112, 112, 10)),
     ];
 
-    let name_servers: Vec<NameServerConfig> = dns_ips
-        .into_iter()
-        .map(NameServerConfig::tcp)
-        .collect();
+    let name_servers: Vec<NameServerConfig> =
+        dns_ips.into_iter().map(NameServerConfig::udp_and_tcp).collect();
 
     let config = ResolverConfig::from_parts(None, vec![], name_servers);
 
     let builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
 
+    #[expect(clippy::expect_used)]
     builder
         .with_options(opts)
         .build()
-        .context("resolver creation error")
+        .expect("resolver creation error")
 }
 
 pub async fn resolve_host(domain: &str, resolver: &TokioResolver) -> Result<IpAddr> {
@@ -164,20 +167,4 @@ pub async fn resolve_host(domain: &str, resolver: &TokioResolver) -> Result<IpAd
         .iter()
         .find_map(|record| record.data.ip_addr())
         .context("no ipv4 resolved")
-}
-
-pub async fn wait_port(port: u16) -> bool {
-    let max_wait = Duration::from_secs(3);
-    let check_interval = Duration::from_millis(50);
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    timeout(max_wait, async {
-        loop {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
-                return true;
-            }
-            sleep(check_interval).await;
-        }
-    })
-    .await
-    .is_ok()
 }
