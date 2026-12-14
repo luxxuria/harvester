@@ -23,13 +23,13 @@ dns:
   cache-algorithm: arc
   use-hosts: false
   use-system-hosts: false
-  respect-rules: true
+  respect-rules: false
   listen: 127.0.0.1:1053
   ipv6: false
   default-nameserver:
-    - 1.1.1.1
-    - 8.8.8.8
-    - 9.9.9.9
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+    - https://9.9.9.9/dns-query
   enhanced-mode: fake-ip
   fake-ip-filter-mode: rule
   fake-ip-filter:
@@ -37,15 +37,11 @@ dns:
     - MATCH,fake-ip
   nameserver-policy:
     'geosite:openai,spotify,twitch,anthropic,xai,google-deepmind':
-      - https://dns.zapret.moe/dns-query
-  proxy-server-nameserver:
-    - https://1.1.1.1/dns-query
-    - https://dns.google/dns-query
-    - https://dns.quad9.net/dns-query
+      - https://dns.zapret.moe/dns-query#PROXY
   nameserver:
     - https://1.1.1.1/dns-query
-    - https://dns.google/dns-query
-    - https://dns.quad9.net/dns-query
+    - https://8.8.8.8/dns-query
+    - https://9.9.9.9/dns-query
 
 #  https://dns.zapret.moe/dns-query
 #  https://dns.malw.link/dns-query
