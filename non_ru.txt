@@ -1,1 +1,3 @@
-vless://54a84681-99f5-4cff-b42a-832746b0877d@104.17.134.117:443?type=ws&security=tls&fp=edge&sni=xx.jimobenpao.com&host=xx.jimobenpao.com#🇺🇸146Mb | FranTech Solutions
+vless://95286c67-bad9-41f0-90df-93664a112731@79.176.49.3:443?type=xhttp&security=reality&fp=firefox&pbk=mX-zMW75zRecpduGWxjX9CBpSBcPDkSWZ4rclDYxkjs&sid=da9aa6f484b7c5f2&sni=fil2.angelsleep9.com&path=%2Fapi%2Fv1%2Fsync&mode=packet-up#🇫🇮190Mb | H2nexus Cloud Services - Fzco
+vless://54a84681-99f5-4cff-b42a-832746b0877d@104.17.134.117:443?type=ws&security=tls&fp=edge&sni=xx.jimobenpao.com&host=xx.jimobenpao.com#🇯🇵97Mb | Oracle
+vless://cda0862a-0f87-4be9-8ed8-1d0c9e382839@0592efg.us8.h1clayd.click:443?security=reality&pbk=cO3wYHISTeorXcM8ffaDCDdqZ-olBQL-GyZqb-W7rTk&fp=chrome&spx=%2F&type=grpc&serviceName=99f2107b03f8&sni=0592efg.us8.h1clayd.click&sid=bd8f712209a9c283#🇺🇸75Mb | Interserver
