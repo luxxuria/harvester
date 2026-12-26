@@ -13,7 +13,6 @@ pub fn create_config_from_url(url: &Url, xray_port: u16, host_ip: IpAddr) -> Val
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
 
     assemble_vless_config(uuid, host, &host_ip, port, xray_port, &params)
-    
 }
 
 fn assemble_vless_config(
@@ -144,40 +143,42 @@ fn build_stream_settings(host: &str, params: &HashMap<String, String>) -> Value 
             _ => {}
         }
 
-        if network == "xhttp" {
-            let xhttp_host = params.get("host").map_or(host, String::as_str);
-            let mode = params.get("mode").map_or("auto", String::as_str);
-
-            let _unused = obj.insert(
-                "xhttpSettings".to_string(),
-                json!({
-                    "host": xhttp_host,
-                    "path": path_ref,
-                    "mode": mode
-                }),
-            );
-        } else if network == "grpc" {
-            let authority = params.get("authority").map_or("", String::as_str);
-            let service_name = params.get("serviceName").map_or("", String::as_str);
-
-            let _unused = obj.insert(
-                "grpcSettings".to_string(),
-                json!({
-                    "authority": authority,
-                    "serviceName": service_name,
-                    "multiMode": params.get("mode").is_some_and(|m| m == "multi")
-                }),
-            );
-        } else if network == "ws" {
-            let ws_host = params.get("host").map_or(host, String::as_str);
-
-            let _unused = obj.insert(
-                "wsSettings".to_string(),
-                json!({
-                    "path": path_ref,
-                    "host": ws_host
-                }),
-            );
+        match network {
+            "xhttp" => {
+                let xhttp_host = params.get("host").map_or(host, String::as_str);
+                let mode = params.get("mode").map_or("auto", String::as_str);
+                let _unused = obj.insert(
+                    "xhttpSettings".to_string(),
+                    json!({
+                        "host": xhttp_host,
+                        "path": path_ref,
+                        "mode": mode
+                    }),
+                );
+            }
+            "grpc" => {
+                let authority = params.get("authority").map_or("", String::as_str);
+                let service_name = params.get("serviceName").map_or("", String::as_str);
+                let _unused = obj.insert(
+                    "grpcSettings".to_string(),
+                    json!({
+                        "authority": authority,
+                        "serviceName": service_name,
+                        "multiMode": params.get("mode").is_some_and(|m| m == "multi")
+                    }),
+                );
+            }
+            "ws" => {
+                let ws_host = params.get("host").map_or(host, String::as_str);
+                let _unused = obj.insert(
+                    "wsSettings".to_string(),
+                    json!({
+                        "path": path_ref,
+                        "host": ws_host
+                    }),
+                );
+            }
+            _ => (),
         }
     }
 
