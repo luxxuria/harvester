@@ -9,6 +9,7 @@ use reqwest::Response;
 use std::{
     borrow::Cow,
     cmp::Reverse,
+    fmt::Write as _,
     io::{self, Write as _},
     sync::Arc,
     time::Duration,
@@ -22,65 +23,36 @@ use uuid::Uuid;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
-    config::{CLIENT, VlessNode},
+    config::CLIENT,
+    line_store::{LineReader, LineStore},
+    types::{NohashDashSet, ParsedLine, SourceContent, UriFingerprint, UrlStats, VlessNode},
     utils::{build_resolver, resolve_host},
 };
 
-type NohashDashSet = DashSet<u64, BuildNoHashHasher<u64>>;
-
-struct SourceContent {
-    vless_nodes: Vec<VlessNode>,
-    parsed_lines: u32,
-    resolved_lines: u32,
-}
-
-struct UrlStats<'a> {
-    src_url: &'a str,
-    parsed_lines: u32,
-    resolved_lines: u32,
-}
-
-struct ParsedLine {
-    normalized_uri: String,
-    host: String,
-    port: u16,
-}
-struct UriFingerprint<'a> {
-    uuid: &'a str,
-    uuid_bytes: Uuid,
-    host: &'a str,
-    port: u16,
-}
-
-const ALLOWED_SECURITY: &[&str] = &["reality", "tls", "none"];
+const ALLOWED_SECURITY: &[&str] = &["reality", "tls"];
 const ALLOWED_NETWORKS: &[&str] = &["raw", "tcp", "xhttp", "ws", "grpc"];
 
 const TASK_SLEEP: Duration = Duration::from_secs(2);
 const MAX_TASKS: usize = 30;
 const MAX_ATTEMPTS: u8 = 2;
-const MAX_DNS_FUTURES: usize = 500;
+const MAX_DNS_FUTURES: usize = 300;
 
-pub async fn fetch_nodes(nodes_file: &str) -> Result<Vec<VlessNode>> {
+pub async fn fetch_nodes(nodes_file: &str) -> Result<LineReader> {
     let content = read_to_string(nodes_file).await?;
     let sources: Vec<&str> = content.lines().map(str::trim).collect();
     let resolver = build_resolver();
     let dns_semaphore = Arc::new(Semaphore::new(MAX_DNS_FUTURES));
 
-    let mut final_list: Vec<VlessNode> = Vec::new();
+    let mut store = LineStore::new();
     let mut stats: Vec<UrlStats<'_>> = Vec::new();
 
-    let uri_fp_set: Arc<NohashDashSet> =
-        Arc::new(DashSet::with_hasher(BuildNoHashHasher::default()));
-
-    let mut all_parsed_lines: u32 = 0;
-    let mut all_resolved_lines: u32 = 0;
+    let uri_fp_set: NohashDashSet = DashSet::with_hasher(BuildNoHashHasher::default());
 
     let mut stream = stream::iter(sources)
         .map(|src| {
-            let uri_fp_set = Arc::clone(&uri_fp_set);
             let resolver = resolver.clone();
             let semaphore = Arc::clone(&dns_semaphore);
-            async move { process_source(src, uri_fp_set, resolver, semaphore).await }
+            async { process_source(src, &uri_fp_set, resolver, semaphore).await }
         })
         .buffer_unordered(MAX_TASKS)
         .filter_map(std::future::ready);
@@ -92,9 +64,9 @@ pub async fn fetch_nodes(nodes_file: &str) -> Result<Vec<VlessNode>> {
             resolved_lines,
         } = src_content;
 
-        final_list.extend(vless_nodes);
-        all_parsed_lines += parsed_lines;
-        all_resolved_lines += resolved_lines;
+        for node in vless_nodes {
+            store.push_node(node);
+        }
 
         stats.push(UrlStats {
             src_url,
@@ -103,17 +75,17 @@ pub async fn fetch_nodes(nodes_file: &str) -> Result<Vec<VlessNode>> {
         });
     }
 
-    print_harvest_stats(stats, all_parsed_lines, all_resolved_lines);
+    print_harvest_stats(stats);
 
-    Ok(final_list)
+    Ok(store.into_reader())
 }
 
-async fn process_source(
-    src: &str,
-    uri_fp: Arc<NohashDashSet>,
+async fn process_source<'a>(
+    src: &'a str,
+    uri_fp: &NohashDashSet,
     resolver: TokioResolver,
     semaphore: Arc<Semaphore>,
-) -> Option<(&str, SourceContent)> {
+) -> Option<(&'a str, SourceContent)> {
     for attempt in 0..MAX_ATTEMPTS {
         if attempt > 0 {
             sleep(TASK_SLEEP).await;
@@ -135,7 +107,7 @@ async fn process_source(
 
 async fn process_link_response(
     response: Response,
-    uri_fp: Arc<NohashDashSet>,
+    uri_fp: &NohashDashSet,
     resolver: TokioResolver,
     semaphore: Arc<Semaphore>,
 ) -> SourceContent {
@@ -162,14 +134,17 @@ async fn process_link_response(
             normalized_uri,
             host,
             port,
-        }) = check_line(&line, &uri_fp)
+        }) = check_line(&line, uri_fp)
         else {
             continue;
         };
         parsed_lines += 1;
 
         #[expect(clippy::expect_used)]
-        let permit = Arc::clone(&semaphore).acquire_owned().await.expect("dns_semaphore closed");
+        let permit = Arc::clone(&semaphore)
+            .acquire_owned()
+            .await
+            .expect("dns_semaphore closed");
 
         let resolver = resolver.clone();
 
@@ -213,14 +188,15 @@ fn check_line(line: &str, uri_fp: &NohashDashSet) -> Option<ParsedLine> {
         host,
         port,
     } = extract_uri_fp(&parsed)?;
-    is_uri_valid(&parsed).then_some(())?;
+
+    let is_reality = is_uri_valid(&parsed)?;
 
     let fp_hash = get_fp_hash(uuid_bytes, host, port);
     if !uri_fp.insert(fp_hash) {
         return None;
     }
 
-    let normalized_uri = normalize_params(&parsed, uuid, host, port);
+    let normalized_uri = normalize_params(&parsed, uuid, host, port, is_reality);
     Some(ParsedLine {
         normalized_uri,
         host: host.to_owned(),
@@ -228,8 +204,9 @@ fn check_line(line: &str, uri_fp: &NohashDashSet) -> Option<ParsedLine> {
     })
 }
 
-fn is_uri_valid(uri: &Url) -> bool {
-    let mut security = "none";
+fn is_uri_valid(uri: &Url) -> Option<bool> {
+    let mut is_reality = false;
+    let mut have_security = false;
     let mut has_sni = false;
     let mut has_pbk = false;
 
@@ -243,14 +220,15 @@ fn is_uri_valid(uri: &Url) -> bool {
 
         match key {
             "security" => {
-                let Some(&s) = ALLOWED_SECURITY.iter().find(|&&s| s == val) else {
-                    return false;
-                };
-                security = s;
+                if !ALLOWED_SECURITY.contains(&val) {
+                    return None;
+                }
+                have_security = true;
+                is_reality = val == "reality";
             }
             "type" => {
                 if !ALLOWED_NETWORKS.contains(&val) {
-                    return false;
+                    return None;
                 }
             }
             "pbk" => {
@@ -263,48 +241,44 @@ fn is_uri_valid(uri: &Url) -> bool {
         }
     }
 
-    security != "reality" || (has_pbk && has_sni)
+    let valid = have_security && (!is_reality || (has_pbk && has_sni));
+
+    valid.then_some(is_reality)
 }
 
-fn normalize_params(uri: &Url, uuid: &str, host: &str, port: u16) -> String {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+fn normalize_params(uri: &Url, uuid: &str, host: &str, port: u16, is_reality: bool) -> String {
+    let mut res = String::with_capacity(uri.as_str().len() + 16);
+    let _written = write!(res, "vless://{uuid}@{host}:{port}");
+    let start = res.len();
+    res.push('?');
 
-    let is_reality = uri
-        .query_pairs()
-        .any(|(k, v)| k == "security" && v == "reality");
-
-    for (k, v) in uri.query_pairs() {
-        let key = k.as_ref();
-
-        if is_ignored_param(key) {
-            continue;
+    {
+        let mut serializer = url::form_urlencoded::Serializer::for_suffix(&mut res, start + 1);
+        for (k, v) in uri.query_pairs() {
+            let key = k.as_ref();
+            if is_ignored_param(key) || (key == "pbk" && !is_reality) {
+                continue;
+            }
+            let val = if key == "type" && v == "tcp" {
+                "raw"
+            } else {
+                v.as_ref()
+            };
+            if key == "fp" && val == "unsafe" {
+                continue;
+            }
+            let _appended = serializer.append_pair(key, val);
         }
-
-        if key == "pbk" && !is_reality {
-            continue;
-        }
-
-        let val = if key == "type" && v == "tcp" {
-            "raw"
-        } else {
-            v.as_ref()
-        };
-
-        if key == "fp" && val == "unsafe" {
-            continue;
-        }
-
-        let _unused = serializer.append_pair(key, val);
     }
-    let params = serializer.finish();
-    let comment = uri.fragment().filter(|c| !c.is_empty());
 
-    match (params.is_empty(), comment) {
-        (true, None) => format!("vless://{uuid}@{host}:{port}"),
-        (true, Some(c)) => format!("vless://{uuid}@{host}:{port}#{c}"),
-        (false, None) => format!("vless://{uuid}@{host}:{port}?{params}"),
-        (false, Some(c)) => format!("vless://{uuid}@{host}:{port}?{params}#{c}"),
+    if res.len() == start + 1 {
+        let _popped = res.pop();
     }
+    if let Some(c) = uri.fragment().filter(|c| !c.is_empty()) {
+        res.push('#');
+        res.push_str(c);
+    }
+    res
 }
 
 fn parse_vless_uri(line: &str) -> Option<Url> {
@@ -358,11 +332,7 @@ const fn is_ignored_param(k: &str) -> bool {
 }
 
 #[expect(clippy::shadow_unrelated)]
-fn print_harvest_stats(
-    mut stats: Vec<UrlStats<'_>>,
-    all_parsed_lines: u32,
-    all_resolved_lines: u32,
-) {
+fn print_harvest_stats(mut stats: Vec<UrlStats<'_>>) {
     const NUMERIC_COLS_WIDTH: usize = 20;
     const SAFETY_MARGIN: usize = 1;
 
@@ -371,6 +341,9 @@ fn print_harvest_stats(
     let max_url_len = term_width
         .saturating_sub(NUMERIC_COLS_WIDTH + SAFETY_MARGIN)
         .max(20);
+
+    let all_parsed_lines: u32 = stats.iter().map(|s| s.parsed_lines).sum();
+    let all_resolved_lines: u32 = stats.iter().map(|s| s.resolved_lines).sum();
 
     stats.sort_unstable_by_key(|item| Reverse(item.resolved_lines));
 
@@ -415,7 +388,6 @@ fn print_harvest_stats(
     );
 }
 
-#[inline]
 fn truncate_url_left(url: &str, max_len: usize) -> Cow<'_, str> {
     let char_count = url.chars().count();
 
@@ -427,13 +399,7 @@ fn truncate_url_left(url: &str, max_len: usize) -> Cow<'_, str> {
         return Cow::Borrowed("...");
     }
 
-    let skip_chars = char_count - (max_len - 3);
-
-    let mut indices = url.char_indices();
-    if indices.nth(skip_chars - 1).is_some() {
-        let tail = indices.as_str();
-        Cow::Owned(format!("...{tail}"))
-    } else {
-        Cow::Borrowed("...")
-    }
+    let n = char_count - (max_len - 3);
+    let tail: String = url.chars().skip(n).collect();
+    Cow::Owned(format!("...{tail}"))
 }
