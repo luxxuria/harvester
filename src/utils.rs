@@ -1,6 +1,6 @@
 use crate::config::{
     ASN_DB_PATH, CLIENT, COUNTRY_DB_PATH, HARVEST_INTERVAL, NODES_PATH,
-    SPEED_RESULT_PATH
+    SPEED_RESULT_PATH,
 };
 use anyhow::{Context as _, Result, bail};
 use hickory_resolver::{
@@ -120,7 +120,7 @@ pub fn build_resolver() -> TokioResolver {
     opts.timeout = Duration::from_secs(2);
     opts.attempts = 2;
     opts.ip_strategy = LookupIpStrategy::Ipv4Only;
-    opts.cache_size = 32 * 1024;
+    opts.cache_size = 4 * 1024;
     opts.use_hosts_file = ResolveHosts::Never;
     opts.num_concurrent_reqs = 2;
     opts.max_active_requests = 256;
@@ -134,8 +134,10 @@ pub fn build_resolver() -> TokioResolver {
         IpAddr::V4(Ipv4Addr::new(149, 112, 112, 10)),
     ];
 
-    let name_servers: Vec<NameServerConfig> =
-        dns_ips.into_iter().map(NameServerConfig::udp_and_tcp).collect();
+    let name_servers: Vec<NameServerConfig> = dns_ips
+        .into_iter()
+        .map(NameServerConfig::udp_and_tcp)
+        .collect();
 
     let config = ResolverConfig::from_parts(None, vec![], name_servers);
 
