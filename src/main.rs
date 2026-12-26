@@ -6,22 +6,22 @@ use std::time::Duration;
 use std::{env, sync::atomic::AtomicUsize};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
+use crate::config::{MAX_FUTURES, NODES_PATH};
+use crate::types::ErrorStats;
+use crate::{
+    config::{MAX_PING_WORKERS, MAX_SPEED_WORKERS, MAX_TCP_WORKERS},
+    stages::test_proxy,
+    types::{NodeOutput, TestResult},
+};
 
 mod config;
 mod config_builder;
 mod finalizer;
+mod line_store;
 mod stages;
+mod types;
 mod utils;
 mod vless_collector;
-
-use crate::config::MAX_FUTURES;
-use crate::{
-    config::{
-        MAX_PING_WORKERS, MAX_SPEED_WORKERS, MAX_TCP_WORKERS, NodeOutput, TestResult,
-    },
-    stages::test_proxy,
-};
-use config::NODES_PATH;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -44,11 +44,6 @@ async fn main() -> Result<()> {
 
 async fn run_scheduler() -> Result<()> {
     loop {
-        println!(
-            "[{}] Updating GeoLite databases",
-            Local::now().format("%H:%M:%S")
-        );
-
         if let Some(time_to_harvest) = utils::time_until_stale() {
             println!(
                 "[{}] Data file is up to date. Next harvest in {}h {}m.",
@@ -58,6 +53,11 @@ async fn run_scheduler() -> Result<()> {
             );
             sleep(time_to_harvest).await;
         }
+        println!(
+            "[{}] Updating GeoLite databases",
+            Local::now().format("%H:%M:%S")
+        );
+
         utils::update_geolite_db().await?;
 
         let start = Instant::now();
@@ -88,6 +88,7 @@ async fn run_scheduler() -> Result<()> {
 async fn run_full_harvest() -> Result<()> {
     let raw_urls = vless_collector::fetch_nodes(NODES_PATH).await?;
     let processed = AtomicUsize::new(0);
+    let error_stats = ErrorStats::default();
 
     let tcp_semaphore = Semaphore::new(MAX_TCP_WORKERS);
     let ping_semaphore = Semaphore::new(MAX_PING_WORKERS);
@@ -108,13 +109,16 @@ async fn run_full_harvest() -> Result<()> {
                 println!("[{}] processed: {count}", Local::now().format("%H:%M:%S"));
             }
 
-            let Ok(result) = result else {
-                return None;
-            };
-            Some(NodeOutput {
-                url: vless_node.url,
-                result,
-            })
+            match result {
+                Ok(result) => Some(NodeOutput {
+                    url: vless_node.url,
+                    result,
+                }),
+                Err(err) => {
+                    error_stats.record(&err);
+                    None
+                }
+            }
         })
         .buffer_unordered(MAX_FUTURES)
         .filter_map(std::future::ready)
@@ -126,6 +130,8 @@ async fn run_full_harvest() -> Result<()> {
         Local::now().format("%H:%M:%S"),
         results.len()
     );
+
+    error_stats.print_summary();
 
     finalizer::finalize_and_save(results).await?;
 
