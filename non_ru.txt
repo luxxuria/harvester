@@ -1,6 +1,1 @@
-vless://92d4c312-abe8-4a21-82bd-4d68bc9135d8@195.123.215.24:443?flow=xtls-rprx-vision&security=reality&sni=kreativ.meadowlaneatelier.com&fp=firefox&pbk=fF0Cr6U8RVl0ti1lQn4EQ1fGc7-2PUaBJ-p5odjsM0c&sid=3306be60de417551#🇱🇻343Mb | Route 95
-vless://54a84681-99f5-4cff-b42a-832746b0877d@104.17.134.117:443?type=ws&security=tls&fp=edge&sni=xx.jimobenpao.com&host=xx.jimobenpao.com#🇩🇪185Mb | Oracle
-vless://652c1a22-1b2a-42f0-8b01-16de5ca99da3@188.208.49.16:52014?security=reality&flow=xtls-rprx-vision&pbk=JUkCK2CiHZ92Em3r49FEwQ8HXflDOnPXYWnrSmDG22s&sid=d4b7e8c1a9f2b3e5&fp=chrome&sni=cloudflare.com&type=raw&host=cloudflare.com&path=%2F#🇺🇸88Mb | Datacamp Limited
-vless://54a84681-99f5-4cff-b42a-832746b0877d@www.npmjs.com:443?path=%2F&security=tls&host=xx.jimobenpao.com&type=ws&sni=xx.jimobenpao.com#🇩🇪82Mb | Oracle
-vless://1e8ba274-ed2a-4374-bab9-e0f4372af9a7@136.148.83.158:54813?type=xhttp&security=reality&fp=firefox&pbk=Gbc3zxPtkB-mG8CvQr5rndJbk_toc4IguHBGRQNiVlU&sid=7af038d9fc1030f4&sni=jetstoreapp.ru&path=%2Fchi-stream&mode=auto#🇺🇸62Mb | Cherry Servers
-vless://652c1a22-1b2a-42f0-8b01-16de5ca99da3@151.244.213.61:52014?security=reality&type=raw&packetEncoding=xudp&sni=cloudflare.com&fp=random&flow=xtls-rprx-vision&sid=d4b7e8c1a9f2b3e5&pbk=JUkCK2CiHZ92Em3r49FEwQ8HXflDOnPXYWnrSmDG22s#🇧🇷62Mb | Datacamp Limited
+vless://54a84681-99f5-4cff-b42a-832746b0877d@104.17.134.117:443?type=ws&security=tls&fp=edge&sni=xx.jimobenpao.com&host=xx.jimobenpao.com#🇺🇸146Mb | FranTech Solutions
