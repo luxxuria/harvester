@@ -1,13 +1,15 @@
 use crate::{
     config::{
-        IP_CHECK_TIMEOUT, SPEED_CHECK_TIMEOUT, SPEED_TEST_URLS, TCP_CHECK_TIMEOUT, TestResult,
-        VlessNode
+        IP_CHECK_TIMEOUT, IP_CHECK_URLS, SPEED_CHECK_TIMEOUT, SPEED_TEST_URLS, TCP_CHECK_TIMEOUT,
+        TLS_CONFIG,
     },
     config_builder::create_config_from_url,
+    types::{IpFetchError, TestError, TestResult, VlessNode},
 };
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use chrono::Local;
+use futures_util::future::select_ok;
 use futures_util::{Stream, StreamExt as _, stream};
 use percent_encoding::percent_decode_str;
 use reqwest::{Client, Proxy};
@@ -15,9 +17,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
-use tokio::{
-    net::TcpStream, sync::Semaphore, time::timeout,
-};
+use tokio::{net::TcpStream, sync::Semaphore, time::timeout};
 use url::Url;
 use xray_config::parse_xray_json;
 use xray_core_rs::Core;
@@ -28,49 +28,51 @@ pub async fn test_proxy(
     tcp_sem: &Semaphore,
     ping_sem: &Semaphore,
     speed_sem: &Semaphore,
-) -> Result<TestResult> {
+) -> Result<TestResult, TestError> {
     let VlessNode { url, host_ip, port } = vless_node;
 
-    let tcp_permit = tcp_sem.acquire().await.expect("tcp_sem closed");
+    let tcp_permit = tcp_sem.acquire().await.expect("tcp_sem cant close");
 
-    tcp_check(*host_ip, *port)
-        .await
-        .context("tcp check error")?;
+    tcp_check(*host_ip, *port).await?;
     drop(tcp_permit);
 
-    let ping_permit = ping_sem.acquire().await.expect("ping_sem closed");
+    let ping_permit = ping_sem.acquire().await.expect("ping_sem cant close");
 
     let mut core = {
-        let parsed = Url::parse(url)?;
+        let parsed = Url::parse(url).expect("VlessNode is valid url");
         let json_cfg = create_config_from_url(&parsed, 0, *host_ip);
-        let raw = serde_json::to_string(&json_cfg).expect("json_cfg serialize failed");
+        let raw = serde_json::to_string(&json_cfg).expect("valid json must serialize successfully");
+
         let config = parse_xray_json(&raw)
-            .map_err(|error| anyhow::anyhow!("config parse failed: {:?}", error.diagnostics))?
+            .map_err(|_err| TestError::ConfigParse)?
             .config;
-        Core::new(config).context("core create failed")?
+        Core::new(config).map_err(|_err| TestError::CoreCreate)?
     };
 
-    core.start().await.context("core start failed")?;
-    
+    core.start().await.map_err(|_err| TestError::CoreStart)?;
+
     let fn_res = async {
         let addr = core
             .inbound_addr(Some("socks-in"))
-            .context("socks-in not bound")?;
-        let proxy = Proxy::all(format!("socks5h://{addr}")).expect("wrong proxy scheme in test_proxy");
+            .expect("socks-in inbound is always configured");
+
+        let proxy =
+            Proxy::all(format!("socks5h://{addr}")).expect("proxy scheme in socks-in is valid");
 
         let client = Client::builder()
             .proxy(proxy)
+            .no_hickory_dns()
+            .tls_backend_preconfigured(TLS_CONFIG.clone())
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .timeout(Duration::from_secs(10))
             .http1_only()
-            .build().expect("test_proxy client build failed");
+            .build()
+            .expect("client config is valid");
 
-        let ip = get_server_ip(&client)
-            .await
-            .context("failed to get server ip")?;
+        let ip = get_server_ip(&client).await?;
         drop(ping_permit);
 
-        let speed_permit = speed_sem.acquire().await.expect("speed_sem closed");
+        let speed_permit = speed_sem.acquire().await.expect("speed_sem cant close");
 
         let Ok(speed) = get_server_speed(&client).await else {
             return Ok(TestResult::Ping);
@@ -92,43 +94,43 @@ pub async fn test_proxy(
     fn_res
 }
 
-async fn tcp_check(ip: IpAddr, port: u16) -> Result<()> {
+async fn tcp_check(ip: IpAddr, port: u16) -> Result<(), TestError> {
     let addr = SocketAddr::new(ip, port);
 
     let _unused = timeout(TCP_CHECK_TIMEOUT, TcpStream::connect(addr))
         .await
-        .context("timeout")??;
+        .map_err(|_err| TestError::TcpTimeout)?
+        .map_err(|_err| TestError::TcpError)?;
 
     Ok(())
 }
 
-async fn get_server_ip(client: &Client) -> Result<IpAddr> {
-    let url1 = "https://api.ipify.org";
-    let url2 = "https://ifconfig.me/ip";
-    let url3 = "https://icanhazip.com";
+async fn get_server_ip(client: &Client) -> Result<IpAddr, TestError> {
+    let futs = IP_CHECK_URLS.iter().map(|u| Box::pin(get_ip(client, u)));
 
-    timeout(IP_CHECK_TIMEOUT, async {
-        tokio::select! {
-            Ok(res) = get_ip(client, url1) => Ok(res),
-            Ok(res) = get_ip(client, url2) => Ok(res),
-            Ok(res) = get_ip(client, url3) => Ok(res),
-            else => bail!("all ip check services failed"),
-        }
-    })
-    .await
-    .context("timeout")?
+    let (ip, _rest) = timeout(IP_CHECK_TIMEOUT, select_ok(futs))
+        .await
+        .map_err(|_err| TestError::GetIpTimeout)?
+        .map_err(TestError::GetIpError)?;
+    Ok(ip)
 }
 
-async fn get_ip(client: &Client, url: &str) -> Result<IpAddr> {
-    let resp = client.get(url).send().await?;
-    let ip = resp.text().await.context("response error")?;
+async fn get_ip(client: &Client, url: &str) -> Result<IpAddr, IpFetchError> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_err| IpFetchError::Request)?;
+
+    let ip = resp.text().await.map_err(|_err| IpFetchError::Request)?;
     ip.trim()
         .parse::<IpAddr>()
-        .context("not a valid ip response")
+        .map_err(|_err| IpFetchError::InvalidIp)
 }
 
 #[expect(clippy::expect_used)]
-async fn get_server_speed(client: &Client) -> Result<u64> {
+async fn get_server_speed(client: &Client) -> Result<u64, anyhow::Error> {
     let one_server_streams: usize = 2;
     let connect_timeout = Duration::from_secs(3);
     let max_bytes: u64 = 50 * 1024 * 1024;
@@ -136,17 +138,16 @@ async fn get_server_speed(client: &Client) -> Result<u64> {
 
     let mut streams = open_speed_streams(client, one_server_streams, connect_timeout);
 
-    let mut downloaded_bytes: u64 = 0;
-    let mut start = Instant::now();
-
-    timeout(SPEED_CHECK_TIMEOUT, async {
+    let (downloaded_bytes, start) = timeout(SPEED_CHECK_TIMEOUT, async {
         let _unused = streams
             .by_ref()
             .any(|c| std::future::ready(c.is_ok()))
             .await;
-        start = Instant::now();
 
-        while downloaded_bytes < max_bytes {
+        let start = Instant::now();
+        let mut downloaded: u64 = 0;
+
+        while downloaded < max_bytes {
             let Some(chunk) = streams.next().await else {
                 break;
             };
@@ -154,15 +155,14 @@ async fn get_server_speed(client: &Client) -> Result<u64> {
             let Ok(chunk) = chunk else {
                 continue;
             };
-            
-            downloaded_bytes += u64::try_from(chunk.len()).expect("chunk len exceeds u64::MAX");
+
+            downloaded += u64::try_from(chunk.len()).expect("chunk len exceeds u64::MAX");
         }
 
-        Ok::<(), anyhow::Error>(())
+        (downloaded, start)
     })
     .await
-    .context("download timeout")?
-    .context("download failed")?;
+    .context("download timeout")?;
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).expect("elapsed_ms exceeds u64");
 
@@ -170,7 +170,7 @@ async fn get_server_speed(client: &Client) -> Result<u64> {
         bail!("empty response or elapsed time less than 1 ms");
     }
 
-    let mbps = (downloaded_bytes) / (elapsed_ms * 125);
+    let mbps = downloaded_bytes / (elapsed_ms * 125);
     if mbps < min_mbps {
         bail!("low speed: {mbps} Mbps");
     }
