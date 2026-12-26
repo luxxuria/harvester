@@ -1,7 +1,8 @@
 use crate::TestResult;
 use crate::config::{
-    ASN_DB_PATH, COUNTRY_DB_PATH, NON_RU_PATH, NodeOutput, PING_RESULT_PATH, SPEED_RESULT_PATH,
+    ASN_DB_PATH, COUNTRY_DB_PATH, NON_RU_PATH, PING_RESULT_PATH, SPEED_RESULT_PATH,
 };
+use crate::types::NodeOutput;
 use anyhow::{Result, bail};
 use chrono::Local;
 use maxminddb::{self, Reader, path};
