@@ -8,6 +8,10 @@ If `github` is unreachable or blocked in your country, you can access any file b
 *Replace `FILENAME.txt` with: `ping_tested.txt`, `speed_tested.txt`, or `non_ru.txt`.*
 <br>
 
+
+> 🦀🦀🚀ВЕСЬ ВАШ КОД ГОВНО🤬🦀СТАРЫЙ ГОВНОКОД🌋🚀🦞НУЖНО ПЕРЕПИСАТЬ 🦞НА РАСТ🦀❤️😍НА РАСТ ПЕРЕПИШИ🦀🦀НА РАСТ ПЕРЕПИШИ СУКА😡🦀🚀МНЕ НУЖЕН 🦀🦀БЛЕЙЗИНГЛИ ФАСТ🚀🦀БЕЗОПАСНЫЙ РАСТ КОД😍❤️🚀🦀ВСЕ ВАШИ ЯЗЫКИ СТАРОЕ🤬💩ГОВНО🦀 🦀ПЕРЕПИШИТЕ НА РАСТ
+
+
 # Harvester
 
 Весь нейрокод был полностью переписан руками, с целью чему-то научиться.
