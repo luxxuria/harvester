@@ -37,7 +37,7 @@ dns:
     - MATCH,fake-ip
   nameserver-policy:
     'geosite:openai,spotify,twitch,anthropic,xai,google-deepmind':
-      - https://dns.zapret.moe/dns-query#PROXY
+      - https://dns.bezmezhau.com/dns-query#PROXY
   nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
@@ -61,13 +61,6 @@ sniffer:
 
 anchors:
   select: &select {type: select}
-  health_check: &health_check
-    health-check:
-      enable: true
-      url: https://web.telegram.org
-      interval: 120
-      timeout: 3000
-      lazy: false
 
   url_test: &url_test
     type: url-test
@@ -78,7 +71,12 @@ anchors:
   http: &http
     type: http
     interval: 3600
-    <<: *health_check
+    health-check: &hc
+      enable: true
+      url: https://web.telegram.org
+      interval: 120
+      timeout: 3000
+      lazy: false
 
   warp-list:    &warp-list     https://cdn.jsdelivr.net/gh/luxxuria/harvester@main/warp-endpoints.list
   default-list: &default-list  https://cdn.jsdelivr.net/gh/luxxuria/harvester@main/speed_tested.txt
