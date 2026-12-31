@@ -1,7 +1,6 @@
-vless://02f56b3e-0fb0-4ce9-a6fa-fca46fdfcd79@wwww.fervian.ir:443?type=xhttp&security=reality&fp=firefox&pbk=K9gfrPLqa7i0LiikIKrSp6qcUlGsUZ2vRL8at4LFoSs&sid=11e4c4d6bca470a5&sni=www.cloudflare.com&mode=auto#🇩🇪287Mb | Tom Gewiese
-vless://3021ba56-3ed4-40b4-93a1-d5f4cee3d119@18.239.83.2:443?type=xhttp&security=tls&sni=uk.marzex-special.sbs&fp=chrome&alpn=h3&host=uk.marzex-special.sbs&path=%2F&mode=packet-up#🇬🇧175Mb | OVH SAS
-vless://e5ed9c1a-0972-45af-8df4-272dba353555@api.ferrin.uk:443?type=xhttp&security=tls&fp=firefox&sni=e5ed9c1a.ferrin.uk&mode=stream-one#🇺🇸136Mb | FDCserversnet
-vless://3021ba56-3ed4-40b4-93a1-d5f4cee3d119@18.239.83.224:443?type=xhttp&security=tls&sni=uk.marzex-special.sbs&fp=chrome&path=%2F&host=uk.marzex-special.sbs&mode=packet-up#🇬🇧134Mb | OVH SAS
-vless://094fc5a0-dfbd-4327-917e-3d0b50efb662@japan.447503467.xyz:20000?type=raw&security=reality&fp=chrome&pbk=IzT_axTKdLtbaqO-iOImSqw2y0TWb_fC-WaDCyzSVG8&sid=37a9409c&sni=www.intel.com#🇯🇵84Mb | Oracle
-vless://36e49413-107c-4631-94fc-ebcf86a00e21@145.225.97.50:443?type=grpc&security=reality&sni=hosting.lumafiles.space&pbk=q1sKTD-ADAp49kSIviG6QlKnhtvArejJPRowtbd_O28&fp=chrome&serviceName=grpc#🇩🇪79Mb | UpCloud
-vless://3021ba56-3ed4-40b4-93a1-d5f4cee3d119@18.239.83.64:443?type=xhttp&security=tls&sni=uk.marzex-special.sbs&fp=chrome&alpn=h3&host=uk.marzex-special.sbs&path=%2F&mode=packet-up#🇬🇧56Mb | OVH SAS
+vless://06285b43-b428-4512-9e49-715154406d4a@anycast-download.msemse.ru:9443?security=reality&flow=xtls-rprx-vision&fp=firefox&pbk=HfpiduQNQra-tG0600hSq2zybaoEqoRa64chL_xxzHY&sid=089727d3&sni=anycast-download.msemse.ru&type=raw#🇫🇷307Mb | OVH SAS
+vless://05ced29f-99d2-4a3e-8508-315d7821e2fe@92.114.24.85:8443?mode=auto&path=%2F&security=reality&pbk=LO5EHUPHDPt6pyQnX2KIT3e1DYd4PgcJd6MCeenwuD8&fp=chrome&spx=%2FqM92UOnZuKju8a9&type=xhttp&sni=www.speedtest.net&sid=80#🇩🇪140Mb | Hetzner Online
+vless://34940132-308c-0122-8542-8d19e663ab9f@213.171.28.64:8443?security=reality&fp=edge&pbk=7T9ZSCdUh4IUlx17R1Vbzk8kjiopA3j5mI7-inh6aQU&sid=187eea0acfb7f778&sni=x5club.ru#🇫🇮129Mb | Baxet Group
+vless://e5ed9c1a-0972-45af-8df4-272dba353555@api.ferrin.uk:443?type=xhttp&security=tls&fp=firefox&sni=e5ed9c1a.ferrin.uk&mode=stream-one#🇺🇸124Mb | FDCserversnet
+vless://b3cf6df0-b91e-4dbd-91c9-9071a2cc208a@38.107.236.20:8444?type=raw&security=reality&flow=xtls-rprx-vision&sni=usa.crynet.top&fp=firefox&pbk=LvK1EUHureBRdN8BO_OuJXwsJ2portu0l73IvszBYVI&sid=91b8649d&spx=%2F#🇺🇸63Mb | Cloudflare
+vless://3090c842-d8cc-471e-ab47-23ac2ecdc031@178.104.65.172:443?security=reality&type=xhttp&path=%2F&mode=auto&sni=www.cloudflare.com&fp=chrome&pbk=K9gfrPLqa7i0LiikIKrSp6qcUlGsUZ2vRL8at4LFoSs&sid=11e4c4d6bca470a5#🇩🇪50Mb | Hetzner Online
